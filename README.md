@@ -1,0 +1,74 @@
+# init-lispm.el
+
+在现有 Emacs 配置里接入 **LispM**（Agent / UI / Kernel / Browser / Auth，独立组件版，不需要 LispM Desktop）的个人配置模块。
+
+原本是 `~/.emacs.d/init-v2.org` 里的一段 tangle 代码，现在抽成 `~/.emacs.d/site-lisp/init-lispm/` 下的独立仓库，单独修改、单独提交。
+
+- 不包含任何密钥、模型凭据或机器私有的路径配置；这些都在仓库外的
+  `~/.config/emacs/lispm-local.el`。
+- 没有安装 LispM 的机器（如原生 Windows Emacs）会自动跳过，不会报错。
+
+## 安装
+
+1. 把本仓库 clone 到 `~/.emacs.d/site-lisp/init-lispm/`（`site-lisp/` 下每个子目录都会被加入 `load-path`）：
+
+   ```elisp
+   (let ((site-lisp (locate-user-emacs-file "site-lisp")))
+     (when (file-directory-p site-lisp)
+       (dolist (dir (directory-files site-lisp t "\\`[^.]"))
+         (when (file-directory-p dir)
+           (add-to-list 'load-path dir)))))
+   ```
+
+2. 在 init 里 `(require 'init-lispm)`（确保排在 `load-path` 设置之后）。
+3. 首次加载时用 `~/.config/emacs/lispm-local.el` 放本机私有配置（模型、backend、路径等）：
+
+   ```elisp
+   ;; ~/.config/emacs/lispm-local.el
+   (setq lispm-directory "~/.lispm/")
+   ;; 模型/backend 等
+   ```
+
+需要的 LispM 组件位于 `~/.lispm/sys/`（`lispm-ui`、`lispm-kernel`、`lispm-auth`、`lispm-agent`、`lispm-browser`），由本文件加入 `load-path`。不存在 `~/.lispm/sys/lispm-agent/lisp/lispm-agent.el` 时整个模块不生效。
+
+## 功能
+
+- **LispM 组件接入**：加入 `~/.lispm/sys/*` 到 `load-path`，加载 `~/.config/emacs/lispm-local.el`，`require` `lispm-agent` / `lispm-kernel-desktop` / `lispm-kernel-exec`，启用会话与执行模式、mode-line。
+- **mode-line token / 上下文读数**：在 LispM 会话 buffer 的 mode-line 显示 `Nk↑ Nk↓ · ctx Nk/1.0M`（输入/输出 token、当前上下文与模型窗口，超过压缩阈值变红）。模型窗口由 `my/lispm-model-context-windows` 提供。
+- **压缩阈值 = 模型窗口的 60%**：`my/lispm-compact-window-ratio`（默认 0.6）。模型窗口已知时把 `lispm-compact-threshold` 维持在窗口的该比例（1M 窗口 → 600000），未知模型保持原值。
+- **LispM Browser**：图形界面且有 xwidgets 时加载 `lispm-browser`；WSLg 下自动设 WebKitGTK 的环境变量，避免白屏。
+- **会话/对话/Office 视图切换键**：`C-c C-t`（transcript）、`C-c C-o` / `C-c O`（office↔conversation）。
+- **欢迎框边框对齐**：把默认字体画不出单格宽的符号（`✢✳✶✻✽✓✗✦`）映射到 `my/lispm-symbol-font`（默认 `DejaVu Sans Mono`）。
+- **stage 分屏限宽**：`my/lispm-stage-width-ratio`（默认 0.4），stage 永远开在右侧、最多占窗口宽度的该比例，会话窗口保留其余宽度。
+- **popper 弹窗右侧限宽**：当某帧正在显示 LispM 会话时，popper 弹窗改为右侧 side window（宽度比例/上下限可配）；其它帧保持原底部行为。
+- **工作目录免审批（记住）**：写入 agent 根目录之外的新目录时，审批框会多出第 3 个选项
+  `Yes, and always allow writes under <目录> (remembered)`；选中后该目录加入
+  `my/lispm-trusted-directories`（存入 `custom-file`），以后对该目录的写入直接放行。
+  - 提议的目录：位于 `my/lispm-project-roots`（`~/project/`、`~/src/` 等）下的，取该项目根的第一层子目录；否则就近找含项目标记（`.git`、`package.json` 等）的目录；再不行用文件所在目录。
+  - `~/`、`/`、`/usr/` 等过宽目录永远不会被信任；只放宽「路径是否在根目录内」这一项检查。
+  - 可手动添加：`(add-to-list 'my/lispm-trusted-directories "~/some/dir/")`。
+
+## 可配置变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `my/lispm-root-directory` | `~/.lispm` | LispM 安装目录（只读常量） |
+| `my/lispm-mode-line-tokens` | `t` | 是否在 mode-line 显示 token/上下文读数 |
+| `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
+| `my/lispm-compact-window-ratio` | `0.6` | 压缩阈值占模型窗口的比例；`nil` 关闭 |
+| `my/lispm-symbol-font` | `"DejaVu Sans Mono"` | 修正单格宽符号使用的字体；`nil` 不处理 |
+| `my/lispm-stage-width-ratio` | `0.4` | stage 窗格最大宽度占比；`nil` 用 LispM 默认规划 |
+| `my/lispm-popper-right-width-ratio` | `0.35` | 右侧弹窗最大宽度占比 |
+| `my/lispm-popper-right-min-width` / `-max-width` | `36` / `72` | 右侧弹窗宽度上下限（列） |
+| `my/lispm-popper-right-main-min-width` | `80` | 弹窗打开时给主窗口保留的最少列数 |
+| `my/lispm-project-roots` | `~/project/` `~/src/` 等 | 「每个子目录一个项目」的根目录列表（用于提议信任哪个目录） |
+| `my/lispm-trusted-directories` | `nil` | 免审批的信任目录列表（持久化在 `custom-file`） |
+
+## 文件
+
+- `init-lispm.el` — 全部代码（单个文件，约 580 行）。
+
+## 备注
+
+- 本仓库是 `~/.emacs.d`（父仓库）的 gitlink 子仓库，父仓库里 `init-v2.org` 只留了一段引用说明，不再内嵌代码，也不再用 org-babel tangle 生成它。
+- 代码中通过 `with-eval-after-load` / `advice-add` 与 LispM 的内部函数交互（`lispm-tools--in-root-p`、`lispm-chat--options`、`lispm-chat--answers`、`lispm-chat-answer`、`lispm-ui-stage-plan-initial-split`、`popper-display-function` 等）；升级 LispM 组件后如发现异常，先看这些接口是否变了。
