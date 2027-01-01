@@ -154,23 +154,40 @@ the context passes `lispm-compact-threshold'."
   ;; free.  Keep `lispm-compact-threshold' at this share of the window of
   ;; the model agents use, as far as `my/lispm-model-context-windows' knows
   ;; it; a model whose window is unknown leaves the threshold as it is.
+  ;; Cap the result: LispM saves the whole session file on every model step,
+  ;; so a threshold near the full window makes each save multi-megabyte
+  ;; and each request carry far more tokens than a coding session needs.
   (defcustom my/lispm-compact-window-ratio 0.6
     "Share of a model's context window past which a session is summed up.
 When the window of the model is known (see `my/lispm-model-context-windows'),
-`lispm-compact-threshold' is kept at this fraction of it: 0.6 of a million
-tokens comes to 600,000.  nil leaves `lispm-compact-threshold' alone."
+`lispm-compact-threshold' is kept at this fraction of it, capped by
+`my/lispm-compact-max-tokens'.  nil leaves `lispm-compact-threshold' alone."
     :type '(choice (number :tag "Share of the context window")
                    (const :tag "Leave the threshold alone" nil))
     :group 'lispm)
 
+  (defcustom my/lispm-compact-max-tokens 200000
+    "Largest token count `lispm-compact-threshold' may be set to.
+The threshold is `my/lispm-compact-window-ratio' of the model's window,
+but never more than this: 0.6 of a 1M window would be 600,000 tokens,
+which makes every model step re-send a huge context and every session
+save write a multi-megabyte file.  nil leaves the ratio uncapped."
+    :type '(choice (integer :tag "Maximum tokens")
+                   (const :tag "No cap" nil))
+    :group 'lispm)
+
   (defun my/lispm--compact-threshold-for (model)
     "Threshold for MODEL at `my/lispm-compact-window-ratio' of its window, or nil.
-nil when the ratio is off or `my/lispm-model-context-windows' does not
-know MODEL."
+The result is capped by `my/lispm-compact-max-tokens'.  nil when the ratio
+is off or `my/lispm-model-context-windows' does not know MODEL."
     (when (numberp my/lispm-compact-window-ratio)
       (let ((window (cdr (assoc model my/lispm-model-context-windows))))
         (and (integerp window) (> window 0)
-             (round (* window my/lispm-compact-window-ratio))))))
+             (let ((threshold (round (* window my/lispm-compact-window-ratio))))
+               (if (and (integerp my/lispm-compact-max-tokens)
+                        (> my/lispm-compact-max-tokens 0))
+                   (min threshold my/lispm-compact-max-tokens)
+                 threshold))))))
 
   (defun my/lispm--apply-compact-threshold (&optional agent)
     "Set `lispm-compact-threshold' to a share of its model's context window.
@@ -195,7 +212,8 @@ threshold as it was."
       (error nil)))
 
   (dolist (variable '(lispm-model lispm-backends
-                      my/lispm-model-context-windows my/lispm-compact-window-ratio))
+                      my/lispm-model-context-windows my/lispm-compact-window-ratio
+                      my/lispm-compact-max-tokens))
     (when (boundp variable)
       (add-variable-watcher variable #'my/lispm--watch-model)))
 
@@ -203,6 +221,148 @@ threshold as it was."
     (add-hook 'lispm-model-change-functions #'my/lispm--apply-compact-threshold))
 
   (my/lispm--apply-compact-threshold)
+
+  ;;; Coalesce per-step session saves
+  ;; LispM saves the entire session file on every model step
+  ;; (`lispm-turns-request' and `lispm--dispatch').  A long session is
+  ;; megabytes, so those saves dominate Emacs's writes and block the UI
+  ;; while the file grows.  Defer saves made at those two checkpoints for
+  ;; a short window and merge them; all other saves (turn start/end,
+  ;; approvals, handover, exit, ...) flush immediately.
+  (defcustom my/lispm-save-debounce-delay 1.5
+    "Seconds to coalesce per-step session saves.
+`lispm-turns-request' and `lispm--dispatch' save the whole session file
+for crash recovery.  Deferring those calls by this many seconds merges
+saves made within one step and avoids saving a response while it is
+still streaming.  Turn start/end, approvals, handover and exit still save
+immediately.  nil restores saving at every call."
+    :type '(choice (number :tag "Seconds")
+                   (const :tag "Save every time" nil))
+    :group 'lispm)
+
+  (defvar my/lispm--defer-save nil
+    "Non-nil while a per-step save should be coalesced.")
+  (defvar my/lispm--force-save nil
+    "Non-nil while a save must not be deferred.")
+  (defvar my/lispm--pending-saves (make-hash-table :test #'eq)
+    "Map session buffers to (TIMER . AGENT) for pending saves.")
+
+  (defun my/lispm--streaming-p (buffer)
+    "Non-nil when BUFFER has a response streaming into it."
+    (with-current-buffer buffer
+      (or (and (fboundp 'lispm-live-region) (lispm-live-region buffer))
+          (save-restriction
+            (widen)
+            (text-property-not-all (point-min) (point-max) 'lispm-live nil)))))
+
+  (defun my/lispm--cancel-pending-save (buffer)
+    "Cancel the pending save of BUFFER, if any."
+    (when-let* ((entry (gethash buffer my/lispm--pending-saves)))
+      (cancel-timer (car entry))
+      (remhash buffer my/lispm--pending-saves)))
+
+  (defun my/lispm--schedule-session-save (buffer agent)
+    "Save BUFFER's session for AGENT after `my/lispm-save-debounce-delay'.
+If a timer is already pending for BUFFER, leave it in place: calls made
+while it waits are merged into the same save."
+    (unless (gethash buffer my/lispm--pending-saves)
+      (puthash buffer
+               (cons (run-at-time my/lispm-save-debounce-delay nil
+                                  #'my/lispm--flush-pending-save buffer agent)
+                     agent)
+               my/lispm--pending-saves)))
+
+  (defun my/lispm--flush-pending-save (buffer agent)
+    "Timer callback: save BUFFER's session for AGENT, or wait for streaming."
+    (remhash buffer my/lispm--pending-saves)
+    (when (and (buffer-live-p buffer)
+               (eq (ignore-errors (lispm-agent-buffer agent)) buffer)
+               (bound-and-true-p lispm-save-sessions)
+               (buffer-modified-p buffer))
+      (if (my/lispm--streaming-p buffer)
+          ;; A partial response is not valid recovery state; try again
+          ;; once the final message has replaced the live region.
+          (my/lispm--schedule-session-save buffer agent)
+        (let ((my/lispm--force-save t))
+          (lispm-save-session agent)))))
+
+  (defun my/lispm--flush-save-on-kill ()
+    "Save the current buffer's pending session save before it is killed."
+    (when-let* ((entry (gethash (current-buffer) my/lispm--pending-saves))
+                (agent (cdr entry)))
+      (my/lispm--cancel-pending-save (current-buffer))
+      (when (and (buffer-live-p (current-buffer))
+                 (bound-and-true-p lispm-save-sessions)
+                 (buffer-modified-p (current-buffer)))
+        (let ((my/lispm--force-save t))
+          (lispm-save-session agent)))))
+
+  (defun my/lispm--session-mode-setup ()
+    "Flush a pending session save before the buffer is killed."
+    ;; `lispm-session-mode' adds `lispm--session-killed' to the same hook;
+    ;; run ours first (add-hook prepends) while the agent still knows the buffer.
+    (add-hook 'kill-buffer-hook #'my/lispm--flush-save-on-kill nil t))
+
+  (defun my/lispm--flush-all-pending-saves ()
+    "Save every pending session save before Emacs exits."
+    (let (entries)
+      (maphash (lambda (buffer entry) (push (list buffer (cdr entry)) entries))
+               my/lispm--pending-saves)
+      (dolist (item entries)
+        (when-let* ((buffer (nth 0 item))
+                    (agent (nth 1 item)))
+          (my/lispm--cancel-pending-save buffer)
+          (when (and (buffer-live-p buffer)
+                     (bound-and-true-p lispm-save-sessions)
+                     (buffer-modified-p buffer))
+            (let ((my/lispm--force-save t))
+              (lispm-save-session agent)))))))
+
+  (defun my/lispm-save-session--around (orig agent)
+    "Coalesce per-step session saves; flush all other saves immediately."
+    (let ((buffer (and (fboundp 'lispm-agent-buffer)
+                       (ignore-errors (lispm-agent-buffer agent)))))
+      (cond
+       ((or my/lispm--force-save
+            (not my/lispm-save-debounce-delay)
+            (not my/lispm--defer-save)
+            (not (buffer-live-p buffer))
+            (not (buffer-file-name buffer))
+            (not (bound-and-true-p lispm-save-sessions)))
+        (when (buffer-live-p buffer)
+          (my/lispm--cancel-pending-save buffer))
+        (funcall orig agent))
+       ((buffer-modified-p buffer)
+        (my/lispm--schedule-session-save buffer agent)))))
+
+  (defun my/lispm--defer-save-around (orig &rest args)
+    "Call ORIG with per-step saves deferred."
+    (let ((my/lispm--defer-save t))
+      (apply orig args)))
+
+  (defun my/lispm--force-save-around (orig &rest args)
+    "Call ORIG with session saves immediate."
+    (let ((my/lispm--force-save t))
+      (apply orig args)))
+
+  (with-eval-after-load 'lispm-session
+    (unless (advice-member-p #'my/lispm-save-session--around 'lispm-save-session)
+      (advice-add 'lispm-save-session :around #'my/lispm-save-session--around))
+    (add-hook 'lispm-session-mode-hook #'my/lispm--session-mode-setup))
+
+  (with-eval-after-load 'lispm-turns
+    (dolist (fn '(lispm-turns-request lispm--dispatch))
+      (unless (advice-member-p #'my/lispm--defer-save-around fn)
+        (advice-add fn :around #'my/lispm--defer-save-around)))
+    (dolist (fn '(lispm-turns-start lispm-turns-finish))
+      (unless (advice-member-p #'my/lispm--force-save-around fn)
+        (advice-add fn :around #'my/lispm--force-save-around))))
+
+  (with-eval-after-load 'lispm-approval
+    (unless (advice-member-p #'my/lispm--force-save-around 'lispm--approval-event)
+      (advice-add 'lispm--approval-event :around #'my/lispm--force-save-around)))
+
+  (add-hook 'kill-emacs-hook #'my/lispm--flush-all-pending-saves)
 
   ;;; LispM Browser (standalone; does not need LispM Desktop)
   ;; Requires an Emacs built with xwidgets on a graphical display (WebKitGTK
