@@ -361,14 +361,15 @@ continuation, provided it fits within the same byte budget."
     "Append AGENT's final assistant reply when `lispm--kept-turns' drops it.
 Call ORIG with AGENT; if the session's final assistant section is not in
 the result's text and fits the byte budget, return the text with it
-appended."
-    (let* ((result (funcall orig agent))
-           (text (car result)))
-      (if (not (and my/lispm-keep-final-reply
-                    (consp result)
-                    (stringp text)))
+appended.  When ORIG returns nil (no turns fit the budget), still try to
+keep just the final assistant reply."
+    (let ((result (funcall orig agent)))
+      (if (not my/lispm-keep-final-reply)
           result
-        (let* ((limit (* 3 (/ (or lispm-compact-threshold
+        (let* ((text (if (and (consp result) (stringp (car result)))
+                         (car result)
+                       ""))
+               (limit (* 3 (/ (or lispm-compact-threshold
                                   lispm-session-default-compact-threshold)
                               4)))
                (room (- limit (string-bytes text)))
@@ -383,7 +384,7 @@ appended."
                                     (lispm-transcript-heading-regexp 'assistant) nil t)
                                (let* ((start (point))
                                       ;; The reply runs to the next top-level
-                                      ;; heading (the empty \"* User\" input
+                                      ;; heading (the empty "* User" input
                                       ;; area), or to the end of the buffer.
                                       (end (save-excursion
                                              (forward-line 1)
@@ -396,9 +397,13 @@ appended."
                                       (not (string-blank-p body))
                                       (not (string-search body text))
                                       body)))))))))
-          (if tail
-              (cons (concat text tail "\n") (cdr result))
-            result)))))
+          (cond
+           ((and tail (consp result))
+            (cons (concat text tail "\n") (cdr result)))
+           (tail
+            ;; ORIG returned nil: keep just the final reply.
+            (cons (concat tail "\n") "the final assistant reply"))
+           (t result))))))
 
   (with-eval-after-load 'lispm-runtime
     (advice-add 'lispm--kept-turns :around #'my/lispm--kept-turns-keep-final-reply))
