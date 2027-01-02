@@ -904,6 +904,29 @@ gateway, not the default one."
     (unless (advice-member-p #'my/lispm--chat-model-around 'lispm-chat-model)
       (advice-add 'lispm-chat-model :around #'my/lispm--chat-model-around)))
 
+  ;;; Expand "~/" in tool file paths before resolving against the root
+  ;; `lispm-tools-file' uses `substitute-in-file-name', which expands only
+  ;; environment variables, not "~".  `expand-file-name' expands a "~" only
+  ;; at the head of the path, so "~/foo" glued after the root keeps the "~"
+  ;; literally ("/root/~/foo"), and read_file fails with a generic read
+  ;; error instead of "No such file".  Expand a leading "~" against the
+  ;; user's home directory first; remote roots are unaffected (the expanded
+  ;; path is absolute without a machine prefix, so `lispm-expand-file-name'
+  ;; still maps it onto the root's machine).
+  (defun my/lispm--tools-file-around (orig path)
+    "Call ORIG `lispm-tools-file' for PATH, expanding a leading \"~\" first."
+    (let* ((ref (lispm-tools-reference path))
+           (file (car ref)))
+      (funcall orig
+               (if (string-match "\\`~" file)
+                   (concat (expand-file-name file)
+                           (and (cdr ref) (format "::%d" (cdr ref))))
+                 path))))
+
+  (with-eval-after-load 'lispm-tool-buffers
+    (unless (advice-member-p #'my/lispm--tools-file-around 'lispm-tools-file)
+      (advice-add 'lispm-tools-file :around #'my/lispm--tools-file-around)))
+
   ;;; Live list of files the agent is reading or editing
   ;; LispM's stage opens a file the agent touches as a tiled pane on the
   ;; right: the pane takes half the frame, stays on the first file a turn
