@@ -268,6 +268,31 @@ save write a multi-megabyte file.  nil leaves the ratio uncapped."
                    (const :tag "No cap" nil))
     :group 'lispm)
 
+  (defcustom my/lispm-compact-idle 0.5
+    "Share of `lispm-compact-threshold' past which a session is compacted at idle.
+LispM's own `lispm-compact-idle' (0.75) waits until a session is past
+three quarters of the threshold before it makes room and hands the
+session over once Emacs is idle; a smaller share hands it over sooner,
+after the turn ends, while the agent is free.  nil compacts only when
+a turn starts, as in LispM."
+    :type '(choice (number :tag "Share of the threshold")
+                   (const :tag "Only when a turn starts" nil))
+    :group 'lispm)
+
+  (defun my/lispm--apply-compact-idle (&optional _symbol newval operation _where)
+    "Set `lispm-compact-idle' from `my/lispm-compact-idle' or NEWVAL.
+NEWVAL and OPERATION are given when called as a variable watcher, which
+runs before the variable holds its new value."
+    (let ((value (if operation newval my/lispm-compact-idle)))
+      (when (and (boundp 'lispm-compact-idle)
+                 (not (equal lispm-compact-idle value)))
+        (setq lispm-compact-idle value))))
+
+  (when (boundp 'lispm-compact-idle)
+    (add-variable-watcher 'my/lispm-compact-idle #'my/lispm--apply-compact-idle)
+    (my/lispm--apply-compact-idle)
+    (add-hook 'after-init-hook #'my/lispm--apply-compact-idle))
+
   (defun my/lispm--compact-threshold-for (model)
     "Threshold for MODEL at `my/lispm-compact-window-ratio' of its window, or nil.
 The result is capped by `my/lispm-compact-max-tokens'.  nil when the ratio
@@ -802,34 +827,38 @@ AGENT's root, all targets lie in one trustable directory not yet trusted."
     (format (lispm-tr "Yes, and always allow writes under %s (remembered)")
             (abbreviate-file-name dir)))
 
-  (defun my/lispm--chat-options-around (orig options)
-    "ORIG `lispm-chat--options', adding the trust option to a write approval prompt."
-    (if (and (= (length options) 3)
-             (equal (nth 0 options) (lispm-tr "Yes")))
-        (if-let* ((dir (my/lispm--chat-trust-offer)))
-            (funcall orig (append (seq-take options 2)
-                                  (list (my/lispm--chat-trust-label dir))
-                                  (last options)))
-          (funcall orig options))
-      (funcall orig options)))
+  (defvar-local my/lispm--chat-trust nil
+    "(DIR . ID) of the pending call whose directory the trust option offers.
+Set while the approval options are built, read when the option's action
+runs; nil when no trust option is offered.")
 
-  (defun my/lispm--chat-answers-around (orig)
-    "ORIG `lispm-chat--answers', counting the trust option when offered."
-    (let ((n (funcall orig)))
-      (if (and (= n 3) (my/lispm--chat-trust-offer)) 4 n)))
+  (defun my/lispm-chat-trust-directory ()
+    "Trust the offered directory for good, then approve the call.
+Action of the remembered-trust approval option; the native directory
+option before it is remembered for the session only."
+    (interactive)
+    (pcase-let ((`(,dir . ,id) my/lispm--chat-trust))
+      (setq my/lispm--chat-trust nil)
+      (when dir
+        (my/lispm-trust-directory dir))
+      (if id
+          (lispm-approve-for lispm-chat-agent id)
+        (lispm-chat-yes))))
 
-  (defun my/lispm--chat-answer-around (orig n)
-    "ORIG `lispm-chat-answer' for N, handling the trust option when offered.
-Answer 3 trusts the directory and then answers \"Yes\"; the plain \"No\"
-moves to answer 4."
-    (if-let* (((not (lispm-chat-condition)))
-              (dir (my/lispm--chat-trust-offer))
-              ((memq n '(3 4))))
-        (if (= n 3)
-            (progn (my/lispm-trust-directory dir)
-                   (funcall orig 1))
-          (funcall orig 3))
-      (funcall orig n)))
+  (defun my/lispm--approval-options-around (orig agent id name)
+    "ORIG `lispm-chat--approval-options', appending the trust option.
+The native options keep their fixed numbers (`lispm-chat-yes',
+`lispm-chat-yes-always', `lispm-chat-no', `lispm-chat-yes-directory'
+answer by position); the trust option goes last."
+    (let ((options (funcall orig agent id name)))
+      (if-let* ((dir (my/lispm--chat-trust-offer agent)))
+          (progn
+            (setq my/lispm--chat-trust (cons dir id))
+            (append options
+                    (list (cons 'my/lispm-chat-trust-directory
+                                (my/lispm--chat-trust-label dir)))))
+        (setq my/lispm--chat-trust nil)
+        options)))
 
   (with-eval-after-load 'lispm-tool-permissions
     (unless (advice-member-p #'my/lispm--in-root-or-trusted-p
@@ -837,13 +866,11 @@ moves to answer 4."
       (advice-add 'lispm-tools--in-root-p :around
                   #'my/lispm--in-root-or-trusted-p)))
 
-  (with-eval-after-load 'lispm-chat-view
-    (unless (advice-member-p #'my/lispm--chat-options-around 'lispm-chat--options)
-      (advice-add 'lispm-chat--options :around #'my/lispm--chat-options-around))
-    (unless (advice-member-p #'my/lispm--chat-answers-around 'lispm-chat--answers)
-      (advice-add 'lispm-chat--answers :around #'my/lispm--chat-answers-around))
-    (unless (advice-member-p #'my/lispm--chat-answer-around 'lispm-chat-answer)
-      (advice-add 'lispm-chat-answer :around #'my/lispm--chat-answer-around)))
+  (with-eval-after-load 'lispm-chat-approval
+    (unless (advice-member-p #'my/lispm--approval-options-around
+                             'lispm-chat--approval-options)
+      (advice-add 'lispm-chat--approval-options :around
+                  #'my/lispm--approval-options-around)))
 
   ;;; Let /model NAME switch to the backend that offers NAME
   ;; LispM's `/model NAME' (`lispm-chat-model') looks NAME up in
@@ -876,6 +903,612 @@ When ARGUMENT names a model another backend offers, use that backend so
   (with-eval-after-load 'lispm-chat-commands
     (unless (advice-member-p #'my/lispm--chat-model-around 'lispm-chat-model)
       (advice-add 'lispm-chat-model :around #'my/lispm--chat-model-around)))
+
+  ;;; Live list of files the agent is reading or editing
+  ;; LispM's stage opens a file the agent touches as a tiled pane on the
+  ;; right: the pane takes half the frame, stays on the first file a turn
+  ;; touched, and is a stage-managed window `C-x 0' cannot delete.  Instead,
+  ;; show a narrow, ordinary right-side window listing every file the agent
+  ;; read or changed this turn, updated live.  `q', `C-x 0' or `C-x 1' close
+  ;; it; it stays closed until the next turn.  File previews from
+  ;; `lispm-stage-window' with kind `code' are suppressed while this is on;
+  ;; shell and eval stages are untouched.
+  (defcustom my/lispm-files-panel t
+    "Non-nil shows a live files panel on the right instead of file stage panes.
+The panel lists the files the agent is reading or changing this turn.  nil
+restores LispM's own file preview panes."
+    :type 'boolean
+    :group 'lispm)
+
+  (defcustom my/lispm-files-width-ratio 0.30
+    "Largest share of the frame width the files panel may take."
+    :type 'number
+    :group 'lispm)
+
+  (defcustom my/lispm-files-min-width 24
+    "Minimum width in columns of the files panel."
+    :type 'integer
+    :group 'lispm)
+
+  (defcustom my/lispm-files-max-width 60
+    "Maximum width in columns of the files panel."
+    :type 'integer
+    :group 'lispm)
+
+  (defcustom my/lispm-files-main-min-width 72
+    "Columns kept for the conversation window when the files panel opens."
+    :type 'integer
+    :group 'lispm)
+
+  (defvar my/lispm-files--sessions (make-hash-table :test #'eq)
+    "Agent -> plist of the files panel state for that agent's current turn.")
+
+  (defvar my/lispm-files--frame-function nil
+    "If non-nil, a function of an agent returning the frame to use (for tests).")
+
+  (defvar my/lispm-files--buffer-agent nil
+    "Agent whose files the current panel buffer lists.")
+  (put 'my/lispm-files--buffer-agent 'permanent-local t)
+
+  (defconst my/lispm-files--tools
+    '(("read_file" . read)
+      ("read_buffer" . read)
+      ("xref_definitions" . read)
+      ("xref_references" . read)
+      ("flymake_diagnostics" . read)
+      ("edit_file" . edit)
+      ("edit_buffer" . edit)
+      ("edit_definition" . edit)
+      ("write_file" . write)
+      ("eval_definition" . eval))
+    "File tools the files panel lists, and the action each is shown as.")
+
+  (defun my/lispm-files--root (agent)
+    "Root agent whose files panel AGENT's activity belongs to."
+    (if (and agent (fboundp 'lispm-stage-root-agent))
+        (or (ignore-errors (lispm-stage-root-agent agent)) agent)
+      agent))
+
+  (defun my/lispm-files--session (agent &optional create)
+    "Return AGENT's files panel state, creating it when CREATE is non-nil."
+    (or (gethash agent my/lispm-files--sessions)
+        (and create
+             (puthash agent
+                      (list :turn (ignore-errors (lispm-agent-turn agent))
+                            :busy (and (fboundp 'lispm-agent-busy-p)
+                                       (ignore-errors (lispm-agent-busy-p agent)))
+                            :entries nil :window nil :buffer nil :closed nil)
+                      my/lispm-files--sessions))))
+
+  (defun my/lispm-files--set (agent &rest pairs)
+    "Set keys of AGENT's files panel state from PAIRS; return the state."
+    (let ((session (my/lispm-files--session agent 'create)))
+      (while pairs
+        (setq session (plist-put session (pop pairs) (pop pairs))))
+      (puthash agent session my/lispm-files--sessions)
+      session))
+
+  (defun my/lispm-files--sync-turn (agent)
+    "Reset AGENT's files list when a new turn has begun."
+    (let* ((turn (ignore-errors (lispm-agent-turn agent)))
+           (session (my/lispm-files--session agent))
+           (busy (and (fboundp 'lispm-agent-busy-p)
+                      (ignore-errors (lispm-agent-busy-p agent)))))
+      (unless (and session (eql (plist-get session :turn) turn))
+        (when session
+          (when-let* ((win (plist-get session :window)))
+            (when (window-live-p win)
+              (let ((ignore-window-parameters t))
+                (ignore-errors (delete-window win)))))
+          (when-let* ((buf (plist-get session :buffer)))
+            (when (buffer-live-p buf)
+              (kill-buffer buf))))
+        (setq session (list :turn turn :busy busy
+                            :entries nil :window nil :buffer nil :closed nil))
+        (puthash agent session my/lispm-files--sessions))
+      session))
+
+  (defun my/lispm-files--width (frame)
+    "Width in columns for the files panel on FRAME."
+    (let* ((fw (frame-width frame))
+           (reserve (max my/lispm-files-main-min-width
+                         (if (boundp 'lispm-stage-chat-min-width)
+                             lispm-stage-chat-min-width
+                           52)))
+           (fits (floor (* fw my/lispm-files-width-ratio)))
+           (room (- fw reserve 1)))
+      (min my/lispm-files-max-width
+           (max my/lispm-files-min-width
+                (min fits (max my/lispm-files-min-width room))))))
+
+  (defun my/lispm-files--frame (agent)
+    "Frame showing AGENT's conversation, or nil when there is none."
+    (if my/lispm-files--frame-function
+        (funcall my/lispm-files--frame-function agent)
+      (let* ((view (and (fboundp 'lispm-agent-view)
+                        (ignore-errors (lispm-agent-view agent))))
+             (session (and (fboundp 'lispm-agent-buffer)
+                           (ignore-errors (lispm-agent-buffer agent))))
+             (win (or (and (buffer-live-p view) (get-buffer-window view t))
+                      (and (buffer-live-p session) (get-buffer-window session t))))
+             (frame (and win (window-frame win)))
+             (chat-min (if (boundp 'lispm-stage-chat-min-width)
+                           lispm-stage-chat-min-width
+                         52)))
+        (when (and (frame-live-p frame)
+                   (eq (frame-visible-p frame) t)
+                   (not (frame-parameter frame 'unsplittable))
+                   (>= (frame-width frame)
+                       (+ my/lispm-files-min-width chat-min 1)))
+          frame))))
+
+  (defun my/lispm-files--buffer-name (agent)
+    "Name of the panel buffer of AGENT."
+    (format "*lispm-files %s*"
+            (if (fboundp 'lispm-principal-name)
+                (lispm-principal-name agent)
+              agent)))
+
+  (defun my/lispm-files--buffer (agent)
+    "Return AGENT's panel buffer, creating it in `my/lispm-files-mode'."
+    (let ((name (my/lispm-files--buffer-name agent)))
+      (or (get-buffer name)
+          (with-current-buffer (get-buffer-create name)
+            (my/lispm-files-mode)
+            (setq-local my/lispm-files--buffer-agent agent)
+            (current-buffer)))))
+
+  (defun my/lispm-files--action-word (action active)
+    "Word for ACTION, in progress when ACTIVE."
+    (pcase action
+      ('read (if active (lispm-tr "reading") (lispm-tr "read")))
+      ('edit (if active (lispm-tr "editing") (lispm-tr "edited")))
+      ('write (if active (lispm-tr "writing") (lispm-tr "written")))
+      ('eval (if active (lispm-tr "evaluating") (lispm-tr "evaluated")))
+      (_ (symbol-name action))))
+
+  (defun my/lispm-files--shorten (string width)
+    "STRING shortened to fit in WIDTH columns.
+Keeps the file name and, when they fit, the directories just above it."
+    (if (<= (length string) width)
+        string
+      (let* ((parts (split-string string "/" t))
+             (name (or (car (last parts)) string))
+             (rest (butlast parts)))
+        (cond
+         ((> (length name) width)
+          (concat "…" (substring name (- (length name) (max 1 (1- width))))))
+         (t
+          ;; Add parent directory names while the result still fits.
+          (let ((acc name))
+            (while (and rest
+                        (<= (+ (length acc) 1 (length (car (last rest))) 1)
+                            width))
+              (setq acc (concat (car (last rest)) "/" acc)
+                    rest (butlast rest)))
+            (if rest (concat "…/" acc) acc)))))))
+
+  (defun my/lispm-files--fit-word (word width)
+    "WORD cut to at most WIDTH characters."
+    (if (> (length word) width) (substring word 0 width) word))
+
+  (defun my/lispm-files--label (entry root)
+    "Relative label of ENTRY's file or buffer under ROOT."
+    (if-let* ((file (plist-get entry :file)))
+        (if (and (stringp root) (file-in-directory-p file root))
+            (file-relative-name file root)
+          (abbreviate-file-name file))
+      (or (plist-get entry :buffer) "?")))
+
+  (defun my/lispm-files--line (entry root width)
+    "Panel line for ENTRY, fitted to WIDTH columns, ending in a newline."
+    (let* ((active (plist-get entry :active))
+           (errorp (plist-get entry :error))
+           (word (my/lispm-files--action-word (plist-get entry :action) active))
+           (glyph (cond (errorp "✗")
+                        (active "●")
+                        (t "·")))
+           (glyph-face (cond (errorp 'error)
+                             (active 'success)
+                             (t 'shadow)))
+           (label (my/lispm-files--shorten
+                   (my/lispm-files--label entry root)
+                   (max 4 (- width 2 11 1))))
+           (text (concat
+                  (propertize (concat glyph " ") 'face glyph-face)
+                  (propertize (format "%-10s " (my/lispm-files--fit-word word 10))
+                              'face (if active 'default 'shadow))
+                  (propertize label 'face (if active 'bold 'shadow))))
+           (object (if (plist-get entry :file)
+                       (list 'file (plist-get entry :file) nil)
+                     (list 'buffer (plist-get entry :buffer)))))
+      (concat (if (fboundp 'lispm-present)
+                  (lispm-present text object)
+                text)
+              "\n")))
+
+  (defun my/lispm-files--render (agent)
+    "Redraw AGENT's files panel buffer from its session entries."
+    (let* ((session (my/lispm-files--session agent))
+           (buf (and session (plist-get session :buffer)))
+           (win (and session (plist-get session :window))))
+      (when (buffer-live-p buf)
+        (let* ((win (and (window-live-p win) (eq (window-buffer win) buf) win))
+               (width (max 16 (if win (window-body-width win)
+                                my/lispm-files-min-width)))
+               (entries (plist-get session :entries))
+               (root (and (fboundp 'lispm-principal-root)
+                          (ignore-errors (lispm-principal-root agent)))))
+          (with-current-buffer buf
+            (let ((inhibit-read-only t)
+                  (pos (point)))
+              (erase-buffer)
+              (setq-local header-line-format
+                          (concat " "
+                                  (propertize "λ Files" 'face 'bold)
+                                  (if entries (format " (%d)" (length entries)) "")
+                                  " "))
+              (if (null entries)
+                  (insert (propertize (lispm-tr "No files yet") 'face 'shadow))
+                (dolist (entry entries)
+                  (insert (my/lispm-files--line entry root width))))
+              (goto-char (min (max pos (point-min)) (point-max)))
+              (force-mode-line-update t)))))))
+
+  (defun my/lispm-files--panel-window-p (win)
+    "Non-nil when WIN is a files panel window."
+    (and (window-live-p win)
+         (eq (window-parameter win 'my/lispm-files-panel) t)))
+
+  (defun my/lispm-files--window-on-frame (frame)
+    "Return FRAME's files panel window, if any."
+    (seq-find #'my/lispm-files--panel-window-p
+              (window-list frame 'no-minibuf)))
+
+  (defun my/lispm-files--window-for-agent (agent)
+    "Return the live files panel window of AGENT on any frame."
+    (seq-some (lambda (frame)
+                (and (frame-live-p frame)
+                     (seq-find (lambda (win)
+                                 (and (my/lispm-files--panel-window-p win)
+                                      (eq (window-parameter win 'my/lispm-files-agent)
+                                          agent)))
+                               (window-list frame 'no-minibuf))))
+              (frame-list)))
+
+  (defun my/lispm-files--close-window (win agent &optional user)
+    "Delete AGENT's files panel window WIN.
+With USER non-nil the user closed it: do not reopen it this turn."
+    (when user
+      (my/lispm-files--set agent :closed t :window nil))
+    (when (window-live-p win)
+      (let ((ignore-window-parameters t))
+        (condition-case nil
+            (delete-window win)
+          (error
+           (set-window-parameter win 'delete-window nil)
+           (set-window-parameter win 'no-delete-other-windows t)))))
+    (my/lispm-files--set agent :window nil))
+
+  (defun my/lispm-files--window-delete (win)
+    "Delete panel window WIN, remembering that the user closed it.
+Used as WIN's `delete-window' parameter, for `C-x 0' and `delete-window'."
+    (let ((agent (window-parameter win 'my/lispm-files-agent)))
+      (when agent
+        (my/lispm-files--set agent :closed t :window nil)))
+    (let ((ignore-window-parameters t))
+      (when (window-live-p win)
+        (delete-window win))))
+
+  (defun my/lispm-files--delete-window-around (orig &optional window)
+    "Make `C-x 0' in the conversation close the files panel when it is alone.
+When WINDOW is the main window and the files panel is its only sibling,
+delete the panel instead of failing with \"Attempt to delete main window\"."
+    (let* ((win (window-normalize-window window t))
+           (frame (window-frame win))
+           (panel (my/lispm-files--window-on-frame frame)))
+      (if (and panel
+               (eq win (window-main-window frame))
+               (not (window-parameter win 'window-side))
+               (null (seq-remove (lambda (w) (window-parameter w 'window-side))
+                                 (delq win (window-list frame 'no-minibuf)))))
+          (progn
+            (my/lispm-files--close-window
+             panel (window-parameter panel 'my/lispm-files-agent) t)
+            nil)
+        (funcall orig window))))
+
+  (defun my/lispm-files--fit-width (win width)
+    "Resize panel window WIN to WIDTH columns when it has room."
+    (when (window-live-p win)
+      (ignore-errors
+        (window-resize win (- width (window-total-width win)) t 'safe))))
+
+  (defun my/lispm-files--ensure-window (agent session)
+    "Show AGENT's files panel on the right of its conversation frame.
+Respect a close by the user: a panel closed this turn is not reopened."
+    (let* ((win (plist-get session :window))
+           (buf (plist-get session :buffer))
+           (frame (my/lispm-files--frame agent)))
+      (cond
+       ((and (window-live-p win)
+             (eq (window-buffer win) buf)
+             (my/lispm-files--panel-window-p win))
+        win)
+       ;; The window was deleted behind our back (`C-x 1', mouse, ...).
+       ((and win (not (window-live-p win)))
+        (my/lispm-files--set agent :window nil :closed t)
+        nil)
+       ((and (window-live-p win) (not (eq (window-buffer win) buf)))
+        ;; The user switched the side window to another buffer: leave it be.
+        (set-window-parameter win 'delete-window nil)
+        (set-window-parameter win 'my/lispm-files-panel nil)
+        (set-window-parameter win 'my/lispm-files-agent nil)
+        (my/lispm-files--set agent :window nil :closed t)
+        nil)
+       ((my/lispm-files--window-for-agent agent)
+        (let ((existing (my/lispm-files--window-for-agent agent)))
+          (my/lispm-files--set agent :window existing
+                               :buffer (window-buffer existing))
+          existing))
+       ((or (plist-get session :closed) (null frame))
+        nil)
+       (t
+        (let* ((buf (my/lispm-files--buffer agent))
+               (width (my/lispm-files--width frame))
+               (win (with-selected-frame frame
+                      (display-buffer-in-side-window
+                       buf
+                       (list (cons 'side 'right)
+                             (cons 'slot 1)
+                             (cons 'window-width width)
+                             (cons 'dedicated nil)
+                             (cons 'preserve-size '(t . nil))
+                             (cons 'window-parameters
+                                   (list (cons 'my/lispm-files-panel t)
+                                         (cons 'my/lispm-files-agent agent)
+                                         (cons 'delete-window
+                                               #'my/lispm-files--window-delete))))))))
+          (when (window-live-p win)
+            (set-window-parameter win 'no-delete-other-windows nil)
+            (set-window-dedicated-p win nil)
+            (my/lispm-files--set agent :window win :buffer buf :closed nil)
+            (my/lispm-files--fit-width win width)
+            win))))))
+
+  (defun my/lispm-files--resolve (agent tool-name input root)
+    "Return (KEY FILE BUFFER) for TOOL-NAME on INPUT under ROOT, or nil."
+    (let ((default-directory root)
+          (lispm-current-agent agent))
+      (pcase tool-name
+        ((or "read_file" "edit_file" "write_file"
+             "xref_definitions" "xref_references" "flymake_diagnostics")
+         (when-let* ((path (or (alist-get 'path input) (alist-get 'file input)))
+                     ((stringp path))
+                     (file (ignore-errors (lispm-tools-file path))))
+           (list file file nil)))
+        ((or "read_buffer" "edit_buffer")
+         (when-let* ((raw (alist-get 'buffer input))
+                     ((stringp raw)))
+           (let* ((name (or (ignore-errors (lispm-tools-buffer-name raw)) raw))
+                  (buf (get-buffer name))
+                  (file (and buf (buffer-file-name buf))))
+             (if file
+                 (list file file nil)
+               (list (concat "buffer:" name) nil name)))))
+        ((or "edit_definition" "eval_definition")
+         (let* ((name (alist-get 'name input))
+                (kind (alist-get 'kind input))
+                (path (alist-get 'path input))
+                (file (if (and (stringp path) (not (string-empty-p path)))
+                          (ignore-errors (lispm-tools-file path))
+                        (and (stringp name)
+                             (fboundp 'lispm-develop--definition)
+                             (ignore-errors
+                               (nth 1 (lispm-develop--definition name kind nil)))))))
+           (when (stringp file)
+             (list file file nil)))))))
+
+  (defun my/lispm-files--record (agent phase tool input errorp)
+    "Note AGENT's call of TOOL on INPUT at PHASE in the files panel."
+    (when (and my/lispm-files-panel (lispm-agent-p agent))
+      (let* ((tool-name (and tool (fboundp 'lispm-tool-name)
+                             (ignore-errors (lispm-tool-name tool))))
+             (action (cdr (assoc tool-name my/lispm-files--tools))))
+        (when action
+          (let* ((root (my/lispm-files--root agent))
+                 (root-dir (or (and (fboundp 'lispm-principal-root)
+                                    (ignore-errors (lispm-principal-root root)))
+                               default-directory))
+                 (resolved (ignore-errors
+                             (my/lispm-files--resolve agent tool-name input root-dir)))
+                 (key (nth 0 resolved))
+                 (file (nth 1 resolved))
+                 (buffer (nth 2 resolved))
+                 (active (eq phase 'start)))
+            (when key
+              (my/lispm-files--sync-turn root)
+              (let* ((session (my/lispm-files--session root 'create))
+                     (entries (plist-get session :entries))
+                     (old (seq-find (lambda (e) (equal (plist-get e :key) key)) entries))
+                     (entry (list :key key :file file :buffer buffer
+                                  :action action :active active
+                                  :error (and (eq phase 'finish) errorp t)
+                                  :time (float-time)
+                                  :count (1+ (or (and old (plist-get old :count)) 0))))
+                     (rest (seq-remove (lambda (e) (equal (plist-get e :key) key))
+                                       entries)))
+                (my/lispm-files--set root :entries (cons entry (seq-take rest 39)))
+                (when active
+                  (my/lispm-files--ensure-window root
+                                                 (my/lispm-files--session root)))
+                ;; Redraw only what is already on screen (or after opening).
+                (my/lispm-files--render root))))))))
+
+  (defun my/lispm-files--quit-window-around (orig &optional window bury-or-kill)
+    "Close a files panel window instead of letting ORIG switch buffers in it.
+Whatever closes it -- `q', `quit-window', evil's quit -- counts as the user
+closing the panel, so it is not reopened this turn."
+    (let ((win (window-normalize-window window t)))
+      (if (my/lispm-files--panel-window-p win)
+          (my/lispm-files--close-window
+           win (window-parameter win 'my/lispm-files-agent) t)
+        (funcall orig window bury-or-kill))))
+
+  (defun my/lispm-files--delete-other-windows-around (orig &optional window)
+    "Keep the conversation when `C-x 1' is pressed inside the files panel.
+From the panel, delete it and leave the conversation alone; from the
+conversation, ORIG deletes the panel as any other window."
+    (let ((win (window-normalize-window window t)))
+      (if (my/lispm-files--panel-window-p win)
+          (progn
+            (my/lispm-files--close-window
+             win (window-parameter win 'my/lispm-files-agent) t)
+            nil)
+        (funcall orig window))))
+
+  (defun my/lispm-files--on-tool-call (agent phase tool input _result errorp)
+    "Record AGENT's file tool calls at PHASE `start' and `finish'."
+    (when my/lispm-files-panel
+      (ignore-errors
+        (my/lispm-files--record agent
+                                (if (eq phase 'start) 'start 'finish)
+                                tool input errorp))))
+
+  (defun my/lispm-files--finish-turn (agent)
+    "Close AGENT's files panel and forget this turn's file list."
+    (let* ((session (my/lispm-files--session agent))
+           (win (and session (plist-get session :window)))
+           (buf (and session (plist-get session :buffer))))
+      (when (window-live-p win)
+        (let ((ignore-window-parameters t))
+          (ignore-errors (delete-window win))))
+      (when (buffer-live-p buf)
+        (let ((kill-buffer-query-functions nil))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (kill-buffer buf)))
+      (my/lispm-files--set agent :busy nil :entries nil :window nil
+                           :buffer nil :closed nil)))
+
+  (defun my/lispm-files--on-state-change (agent)
+    "Open or close AGENT's files panel as AGENT starts and stops working."
+    (when (and my/lispm-files-panel (lispm-agent-p agent))
+      (let* ((root (my/lispm-files--root agent))
+             (busy (and (fboundp 'lispm-agent-busy-p)
+                        (ignore-errors (lispm-agent-busy-p root)))))
+        (if busy
+            (let ((session (my/lispm-files--sync-turn root)))
+              (my/lispm-files--set root :busy t)
+              (when (and (plist-get session :entries)
+                         (not (plist-get session :closed)))
+                (my/lispm-files--ensure-window
+                 root (my/lispm-files--session root))))
+          (when-let* ((session (my/lispm-files--session root)))
+            (when (plist-get session :busy)
+              (my/lispm-files--finish-turn root)))))))
+
+  (defun my/lispm-files--on-session-end (agent)
+    "Remove files panel state when AGENT's session ends."
+    (dolist (key (delete-dups (list agent (my/lispm-files--root agent))))
+      (when (gethash key my/lispm-files--sessions)
+        (my/lispm-files--finish-turn key)
+        (remhash key my/lispm-files--sessions))))
+
+  (defun my/lispm-files-open ()
+    "Open the file or buffer on the line at point in the files panel."
+    (interactive)
+    (let ((object (and (fboundp 'lispm-object-at) (lispm-object-at))))
+      (if object
+          (lispm-act object)
+        (user-error "%s" (lispm-tr "Nothing to act on here")))))
+
+  (defun my/lispm-files-quit ()
+    "Close the files panel window, keeping it closed for this turn."
+    (interactive)
+    (let ((win (selected-window)))
+      (if (my/lispm-files--panel-window-p win)
+          (my/lispm-files--close-window
+           win (window-parameter win 'my/lispm-files-agent) t)
+        (quit-window))))
+
+  (defun my/lispm-files-refresh ()
+    "Redraw the files panel."
+    (interactive)
+    (let ((agent (or (bound-and-true-p my/lispm-files--buffer-agent)
+                     (window-parameter (selected-window) 'my/lispm-files-agent))))
+      (when agent
+        (my/lispm-files--render agent))))
+
+  (defvar-keymap my/lispm-files-mode-map
+    :doc "Keymap of `my/lispm-files-mode'."
+    :parent special-mode-map
+    "q" #'my/lispm-files-quit
+    "RET" #'my/lispm-files-open
+    "<return>" #'my/lispm-files-open
+    "g" #'my/lispm-files-refresh)
+
+  (define-derived-mode my/lispm-files-mode special-mode "LispM-Files"
+    "Major mode of the LispM files panel.
+Lists the files the agent is reading or changing this turn; RET or a click
+opens one, `q' closes the panel."
+    (setq-local truncate-lines t)
+    (setq buffer-read-only t)
+    (setq-local header-line-format
+                (concat " " (propertize "λ Files" 'face 'bold) " "))
+    ;; Evil's normal state keeps its own `q' (`quit-window') in an
+    ;; auxiliary keymap that would hide ours; bind there too.
+    (when (fboundp 'evil-define-key)
+      (evil-define-key 'normal my/lispm-files-mode-map
+        (kbd "q") #'my/lispm-files-quit
+        (kbd "RET") #'my/lispm-files-open
+        (kbd "g") #'my/lispm-files-refresh)))
+
+  (defun my/lispm-files-toggle ()
+    "Show or hide the files panel of the agent in this conversation."
+    (interactive)
+    (let* ((agent (or (and (fboundp 'my/lispm--mode-line-agent)
+                           (my/lispm--mode-line-agent))
+                      (bound-and-true-p lispm-current-agent)
+                      (bound-and-true-p lispm-chat-agent)))
+           (root (and agent (my/lispm-files--root agent))))
+      (unless root
+        (user-error "%s" (lispm-tr "No LispM agent here")))
+      (let* ((session (my/lispm-files--sync-turn root))
+             (win (plist-get session :window))
+             (panel (or (and (my/lispm-files--panel-window-p win) win)
+                        (my/lispm-files--window-for-agent root))))
+        (if panel
+            (my/lispm-files--close-window panel root t)
+          (my/lispm-files--set root :closed nil)
+          (if (my/lispm-files--ensure-window root (my/lispm-files--session root))
+              (my/lispm-files--render root)
+            (user-error "%s" (lispm-tr "No room for the files panel")))))))
+
+  (defun my/lispm-files--stage-window-around (orig buffer &optional follow agent kind)
+    "Return nil for file previews while the files panel is on; else ORIG."
+    (if (and my/lispm-files-panel (eq (or kind 'code) 'code))
+        nil
+      (funcall orig buffer follow agent kind)))
+
+  (with-eval-after-load 'lispm-stage
+    (unless (advice-member-p #'my/lispm-files--stage-window-around
+                             'lispm-stage-window)
+      (advice-add 'lispm-stage-window :around
+                  #'my/lispm-files--stage-window-around)))
+
+  (with-eval-after-load 'lispm-chat
+    (when (boundp 'lispm-chat-mode-map)
+      (keymap-set lispm-chat-mode-map "C-c f" #'my/lispm-files-toggle)))
+
+  (dolist (pair '((delete-window . my/lispm-files--delete-window-around)
+                  (quit-window . my/lispm-files--quit-window-around)
+                  (delete-other-windows . my/lispm-files--delete-other-windows-around)))
+    (unless (advice-member-p (cdr pair) (car pair))
+      (advice-add (car pair) :around (cdr pair))))
+
+  (add-hook 'lispm-tool-call-functions #'my/lispm-files--on-tool-call)
+  (add-hook 'lispm-state-change-functions #'my/lispm-files--on-state-change)
+  (add-hook 'lispm-session-end-functions #'my/lispm-files--on-session-end)
 
 (provide 'init-lispm)
 ;;; init-lispm.el ends here
