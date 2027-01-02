@@ -91,11 +91,11 @@ Used by `my/lispm--mode-line-tokens' to show how full the context is."
         (and (fboundp 'lispm-agent-p) (lispm-agent-p agent) agent))))
 
   (defun my/lispm--mode-line-tokens ()
-    "Mode line segment: tokens used and context size of the LispM agent.
-Shows the session's input and output tokens so far, and the size of its
-context against the model's context window; the window is shown as ? when
-`my/lispm-model-context-windows' does not know the model.  Turns red once
-the context passes `lispm-compact-threshold'."
+    "Mode line segment: context size of the LispM agent, as USED/WINDOW.
+Shows the estimated context size against the model's context window (the
+window is ? when `my/lispm-model-context-windows' does not know the
+model) and turns red once the context passes `lispm-compact-threshold'.
+The tooltip holds the token counts (in, out, cached) and the threshold."
     (when my/lispm-mode-line-tokens
       (when-let* ((agent (my/lispm--mode-line-agent)))
         (let* ((usage (lispm-agent-usage agent))
@@ -114,11 +114,8 @@ the context passes `lispm-compact-threshold'."
                                             threshold)))
                          'error
                        'shadow))
-               (text (concat (format "%s↑ %s↓" (my/lispm--short-tokens in)
-                                     (my/lispm--short-tokens out))
-                             " · "
-                             (format "ctx %s/%s" (my/lispm--short-tokens context)
-                                     (if window (my/lispm--short-tokens window) "?")))))
+               (text (format "%s/%s" (my/lispm--short-tokens context)
+                             (if window (my/lispm--short-tokens window) "?"))))
           (propertize (concat " " text)
                       'face face
                       'help-echo (concat
@@ -147,6 +144,100 @@ the context passes `lispm-compact-threshold'."
     (setq global-mode-string
           (append (ensure-list global-mode-string)
                   (list my/lispm--mode-line-tokens-entry))))
+
+  ;;; A shorter mode line for LispM chat buffers
+  ;; In a narrow window the chat buffer's own name (`*lispm assistant@lispm*')
+  ;; and LispM's working-agent summary (`λ[assistant@lispm…]') repeat the
+  ;; same agent and take most of the bar, while the token readout spelled
+  ;; out both token directions.  In a chat buffer show the agent by its role
+  ;; ("✦ assistant"), its own state as a dot, and only the context
+  ;; occupancy ("183k/1.0M"); the full buffer name, token counts and
+  ;; threshold stay in the tooltips.  Other buffers keep LispM's own text.
+  (defun my/lispm--chat-agent ()
+    "The agent whose chat buffer is the current buffer, or nil."
+    (and (derived-mode-p 'lispm-chat-mode)
+         (bound-and-true-p lispm-chat-agent)
+         (fboundp 'lispm-agent-p)
+         (lispm-agent-p lispm-chat-agent)
+         lispm-chat-agent))
+
+  (defun my/lispm--chat-mode-line-name (agent)
+    "Short mode line name of AGENT: its role after a chat mark, \"✦ assistant\"."
+    (let* ((role (ignore-errors (lispm-agent-role agent)))
+           (role-name (cond ((stringp role) role)
+                            ((symbolp role) (symbol-name role))
+                            ((and role (fboundp 'lispm-role-name))
+                             (symbol-name (lispm-role-name role)))))
+           (short (or role-name
+                      (car (split-string (or (lispm-agent-name agent) "") "@")))))
+      (format "✦ %s" short)))
+
+  (defun my/lispm--short-buffer-info (orig)
+    "Call ORIG for `buffer-info', shortening a LispM chat buffer's name.
+The real buffer name stays; the mode line shows the agent's role and the
+tooltip gives the full name."
+    (let ((str (funcall orig)))
+      (if-let* ((agent (my/lispm--chat-agent))
+                ((stringp str))
+                (full (buffer-name))
+                (pos (string-search full str)))
+          (let ((short (my/lispm--chat-mode-line-name agent)))
+            (concat (substring str 0 pos)
+                    (propertize short
+                                'face (get-text-property pos 'face str)
+                                'mouse-face 'doom-modeline-highlight
+                                'local-map (get-text-property pos 'local-map str)
+                                'help-echo (format "%s (%s)\nmouse-1: Previous buffer\nmouse-3: Next buffer"
+                                                   short full))
+                    (substring str (+ pos (length full)))))
+        str)))
+
+  (defun my/lispm--mode-line-around (orig)
+    "Call ORIG `lispm--mode-line', shortening this chat buffer's own agent.
+In AGENT's chat buffer AGENT itself is a dot (● working, ! awaiting an
+answer) instead of its name in λ[...]; λ[...] lists the other working
+agents as LispM does."
+    (if-let* ((own (my/lispm--chat-agent))
+              (state (lispm-agent-state own))
+              ((not (eq state 'idle))))
+        (let* ((id (lispm-agent-id own))
+               (others (seq-filter
+                        (lambda (a)
+                          (and (lispm-agent-busy-p a)
+                               (not (equal (lispm-agent-id a) id))))
+                        (lispm-agents)))
+               (waiting (eq state 'waiting))
+               (name (lispm-agent-name own)))
+          (concat
+           (propertize (if waiting " !" " ●")
+                       'face (if waiting 'warning 'shadow)
+                       'help-echo (format "LispM %s: %s"
+                                          name
+                                          (if waiting
+                                              "waiting for your answer"
+                                            (lispm-state-name state))))
+           (when others
+             (concat " λ["
+                     (mapconcat
+                      (lambda (a)
+                        (let ((w (eq (lispm-agent-state a) 'waiting)))
+                          (propertize (format "%s%s"
+                                              (lispm-agent-name a)
+                                              (if w "!" "…"))
+                                      'face (if w 'warning 'shadow))))
+                      others " ")
+                     "]"))))
+      (funcall orig)))
+
+  (with-eval-after-load 'lispm-agent
+    (unless (advice-member-p #'my/lispm--mode-line-around 'lispm--mode-line)
+      (advice-add 'lispm--mode-line :around #'my/lispm--mode-line-around)))
+
+  (with-eval-after-load 'doom-modeline
+    (unless (advice-member-p #'my/lispm--short-buffer-info
+                             'doom-modeline-segment--buffer-info)
+      (advice-add 'doom-modeline-segment--buffer-info :around
+                  #'my/lispm--short-buffer-info)))
 
   ;;; Sum a session up at a share of its model's context window
   ;; LispM's own default, 120,000 tokens (`lispm-session-default-compact-threshold'),

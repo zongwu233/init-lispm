@@ -34,7 +34,8 @@
 ## 功能
 
 - **LispM 组件接入**：加入 `~/.lispm/sys/*` 到 `load-path`，加载 `~/.config/emacs/lispm-local.el`，`require` `lispm-agent` / `lispm-kernel-desktop` / `lispm-kernel-exec`，启用会话与执行模式、mode-line。
-- **mode-line token / 上下文读数**：在 LispM 会话 buffer 的 mode-line 显示 `Nk↑ Nk↓ · ctx Nk/1.0M`（输入/输出 token、当前上下文与模型窗口，超过压缩阈值变红）。模型窗口由 `my/lispm-model-context-windows` 提供。
+- **mode-line token / 上下文读数**：在 LispM 会话 buffer 的 mode-line 显示 `Nk/1.0M`（当前上下文与模型窗口，超过压缩阈值变红）；输入/输出/缓存 token 数、上次上报上下文与压缩阈值放在鼠标悬停 tooltip 里。模型窗口由 `my/lispm-model-context-windows` 提供。
+- **chat buffer 的短 mode-line**：在 `lispm-chat-mode` buffer 里，mode-line 的 buffer 名显示为 `✦ <角色>`（如 `✦ assistant`，真实 buffer 名不变，tooltip 给全名）；LispM 的 `λ[...]` 忙碌 agent 段只把当前 chat 自己的 agent 显示为状态点（`●` 工作中、`!` 等待回答），其它忙碌 agent 仍列在 `λ[...]` 里。53 列窗口下渲染宽度约从 118 列降到 70 列。
 - **压缩阈值 = 模型窗口的 60%，上限 200k token**：`my/lispm-compact-window-ratio`（默认 0.6）计算窗口比例，再由 `my/lispm-compact-max-tokens`（默认 200000）封顶；1M 窗口 → 200000，未知模型保持原值。
 - **会话保存去抖动**：LispM 在每个模型步骤和工具结果都会整文件保存会话（普通路径 `lispm-turns-request` / `lispm--dispatch`，kernel 控制平面路径 `lispm-control-plane--apply-step-response` / `lispm-control-plane--apply-tool-result`）；这些保存延后 `my/lispm-save-debounce-delay`（默认 1.5 秒）并合并，流式响应期间不保存半截内容；回合开始/结束、审批、handover、退出、关闭 buffer 仍立即保存。保存不再写入 `*Messages*`（`inhibit-message` 只隐藏 echo area，`save-buffer` / `write-region` 仍会记日志，现用 `save-silently` 与 `message-log-max` 静默）。
 - **LispM Browser**：图形界面且有 xwidgets 时加载 `lispm-browser`；WSLg 下自动设 WebKitGTK 的环境变量，避免白屏。
@@ -55,7 +56,7 @@
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `my/lispm-root-directory` | `~/.lispm` | LispM 安装目录（只读常量） |
-| `my/lispm-mode-line-tokens` | `t` | 是否在 mode-line 显示 token/上下文读数 |
+| `my/lispm-mode-line-tokens` | `t` | 是否在 mode-line 显示上下文读数（`Nk/1.0M`，细节见 tooltip） |
 | `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000；kimi/kimi-k3 → 200000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
 | `my/lispm-compact-window-ratio` | `0.6` | 压缩阈值占模型窗口的比例；`nil` 关闭 |
 | `my/lispm-compact-max-tokens` | `200000` | 压缩阈值的硬上限；`nil` 不封顶 |
@@ -75,4 +76,4 @@
 ## 备注
 
 - 本仓库是 `~/.emacs.d`（父仓库）的 gitlink 子仓库，父仓库里 `init-v2.org` 只留了一段引用说明，不再内嵌代码，也不再用 org-babel tangle 生成它。
-- 代码中通过 `with-eval-after-load` / `advice-add` 与 LispM 的内部函数交互（`lispm-tools--in-root-p`、`lispm-chat--options`、`lispm-chat--answers`、`lispm-chat-answer`、`lispm-ui-stage-plan-initial-split`、`popper-display-function` 等）；升级 LispM 组件后如发现异常，先看这些接口是否变了。
+- 代码中通过 `with-eval-after-load` / `advice-add` 与 LispM 的内部函数交互（`lispm-tools--in-root-p`、`lispm-chat--options`、`lispm-chat--answers`、`lispm-chat-answer`、`lispm-chat-model`、`lispm--mode-line`、`doom-modeline-segment--buffer-info`、`lispm-ui-stage-plan-initial-split`、`popper-display-function` 等）；升级 LispM 组件后如发现异常，先看这些接口是否变了。
