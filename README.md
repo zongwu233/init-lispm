@@ -49,7 +49,7 @@
   - 回合一结束（agent 回到 idle）面板自动关闭并清空列表；`C-c f` 在会话里手动开关面板；`my/lispm-files-panel` 设为 nil 可恢复 LispM 原生文件预览窗格。
   - 跟踪的工具：`read_file`、`read_buffer`、`edit_file`、`edit_buffer`、`write_file`、`edit_definition`、`eval_definition`、`xref_definitions`、`xref_references`、`flymake_diagnostics`。
 - **stage 分屏限宽**：`my/lispm-stage-width-ratio`（默认 0.4），stage 永远开在右侧、最多占窗口宽度的该比例，会话窗口保留其余宽度。
-- **popper 弹窗右侧限宽**：当某帧正在显示 LispM 会话时，popper 弹窗改为右侧 side window（宽度比例/上下限可配）；其它帧保持原底部行为。
+- **popper 弹窗保持底部**：popper 弹窗（`*Messages*`、`*Compile-Log*`、`*Warnings*`、帮助等）一律用 popper 默认的底部位置，包括在显示 LispM 会话的帧里；LispM 会话帧的右侧只留给文件活动面板和 stage。补全列表 `*Completions*` 不归 popper 管（`init-window.el`），用 Emacs 默认显示。
 - **工作目录免审批（记住）**：写入 agent 根目录之外的新目录时，审批框会多出第 3 个选项
   `Yes, and always allow writes under <目录> (remembered)`；选中后该目录加入
   `my/lispm-trusted-directories`（存入 `custom-file`），以后对该目录的写入直接放行。
@@ -70,9 +70,6 @@
 | `my/lispm-save-debounce-delay` | `1.5` | 合并每步会话保存（含控制平面）的延迟秒数；`nil` 每次保存 |
 | `my/lispm-symbol-font` | `"DejaVu Sans Mono"` | 修正单格宽符号使用的字体；`nil` 不处理 |
 | `my/lispm-stage-width-ratio` | `0.4` | stage 窗格最大宽度占比；`nil` 用 LispM 默认规划 |
-| `my/lispm-popper-right-width-ratio` | `0.35` | 右侧弹窗最大宽度占比 |
-| `my/lispm-popper-right-min-width` / `-max-width` | `36` / `72` | 右侧弹窗宽度上下限（列） |
-| `my/lispm-popper-right-main-min-width` | `80` | 弹窗打开时给主窗口保留的最少列数 |
 | `my/lispm-project-roots` | `~/project/` `~/src/` 等 | 「每个子目录一个项目」的根目录列表（用于提议信任哪个目录） |
 | `my/lispm-trusted-directories` | `nil` | 免审批的信任目录列表（持久化在 `custom-file`） |
 | `my/lispm-files-panel` | `t` | 是否用右侧文件活动面板代替 LispM 原生 code stage 窗格 |
@@ -87,4 +84,4 @@
 ## 备注
 
 - 本仓库是 `~/.emacs.d`（父仓库）的 gitlink 子仓库，父仓库里 `init-v2.org` 只留了一段引用说明，不再内嵌代码，也不再用 org-babel tangle 生成它。
-- 代码中通过 `with-eval-after-load` / `advice-add` 与 LispM 的内部函数交互（`lispm-tools--in-root-p`、`lispm-chat--options`、`lispm-chat--answers`、`lispm-chat-answer`、`lispm-chat-model`、`lispm--mode-line`、`doom-modeline-segment--buffer-info`、`lispm-ui-stage-plan-initial-split`、`lispm-stage-window`、`delete-window`、`quit-window`、`delete-other-windows`、`popper-display-function` 等），并挂在 `lispm-tool-call-functions`、`lispm-state-change-functions`、`lispm-session-end-functions` 上；升级 LispM 组件后如发现异常，先看这些接口是否变了。
+- 代码中通过 `with-eval-after-load` / `advice-add` 与 LispM 的内部函数交互（`lispm-tools--in-root-p`、`lispm-chat--options`、`lispm-chat--answers`、`lispm-chat-answer`、`lispm-chat-model`、`lispm--mode-line`、`doom-modeline-segment--buffer-info`、`lispm-ui-stage-plan-initial-split`、`lispm-stage-window`、`delete-window`、`quit-window`、`delete-other-windows` 等），并挂在 `lispm-tool-call-functions`、`lispm-state-change-functions`、`lispm-session-end-functions` 上；升级 LispM 组件后如发现异常，先看这些接口是否变了。

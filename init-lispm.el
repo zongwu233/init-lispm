@@ -618,83 +618,12 @@ the conversation can spare), and the conversation keeps the rest."
       (advice-add 'lispm-ui-stage-plan-initial-split :around
                   #'my/lispm-stage--cap-initial-split)))
 
-  ;;; Popper popups while the LispM conversation is on screen
-  ;; A bottom popup (Compile-Log, Help, Messages...) in a frame showing the
-  ;; LispM conversation pushes the prompt/input area up and hides the
-  ;; conversation output.  In such a frame, show popper popups as a
-  ;; width-capped side window on the right instead; anywhere else popper
-  ;; keeps its own bottom placement, untouched.
-  (with-eval-after-load 'popper
-    (defcustom my/lispm-popper-right-width-ratio 0.35
-      "Largest share of the frame width a LispM popup window may take."
-      :type 'number
-      :group 'lispm)
-
-    (defcustom my/lispm-popper-right-min-width 36
-      "Minimum width in columns of a LispM popup window."
-      :type 'integer
-      :group 'lispm)
-
-    (defcustom my/lispm-popper-right-max-width 72
-      "Maximum width in columns of a LispM popup window."
-      :type 'integer
-      :group 'lispm)
-
-    (defcustom my/lispm-popper-right-main-min-width 80
-      "Columns kept for the main window when a LispM popup opens on wide frames."
-      :type 'integer
-      :group 'lispm)
-
-    (defun my/lispm-popper--conversation-p ()
-      "Non-nil when the selected frame shows a LispM conversation buffer."
-      (seq-some (lambda (win)
-                  (with-current-buffer (window-buffer win)
-                    (or (derived-mode-p 'lispm-chat-mode)
-                        (bound-and-true-p lispm-session-mode))))
-                (window-list (selected-frame) 'no-minibuf)))
-
-    (defun my/lispm-popper--fit-width (win)
-      "Resize the right side window WIN to the capped popup width."
-      (let* ((fw (frame-width (window-frame win)))
-             (w (max my/lispm-popper-right-min-width
-                     (min my/lispm-popper-right-max-width
-                          (floor (* fw my/lispm-popper-right-width-ratio))
-                          (max my/lispm-popper-right-min-width
-                               (- fw my/lispm-popper-right-main-min-width))))))
-        (ignore-errors
-          (window-resize win (- w (window-total-width win)) t 'safe))))
-
-    (defun my/lispm-popper-display-popup-at-right (buffer &optional alist)
-      "Display popup BUFFER in a width-capped side window on the right."
-      (let ((win (display-buffer-in-side-window
-                  buffer
-                  (append `((side . right)
-                            (slot . 0)
-                            (window-width . my/lispm-popper--fit-width)
-                            (preserve-size . (t . nil)))
-                          alist))))
-        (when (window-live-p win)
-          (my/lispm-popper--fit-width win)
-          (select-window win))
-        win))
-
-    (defun my/lispm-popper-display-popup (buffer &optional alist)
-      "Show popper BUFFER on the right in a LispM frame, at bottom otherwise."
-      (if (my/lispm-popper--conversation-p)
-          (my/lispm-popper-display-popup-at-right buffer alist)
-        (popper-select-popup-at-bottom buffer alist)))
-
-    (setq popper-display-function #'my/lispm-popper-display-popup)
-    ;; `popper-mode' writes its `display-buffer-alist' entry when it starts,
-    ;; using the value of `popper-display-function' at that time; update an
-    ;; existing entry as well for when the mode is already on.
-    (setq display-buffer-alist
-          (mapcar (lambda (entry)
-                    (if (and (consp entry)
-                             (eq (car entry) 'popper-display-control-p))
-                        '(popper-display-control-p (my/lispm-popper-display-popup))
-                      entry))
-                  display-buffer-alist))))
+  ;;; Popper popups
+  ;; Popper popups (*Messages*, *Compile-Log*, *Warnings*, help, shells...)
+  ;; keep popper's default bottom placement everywhere, including frames
+  ;; showing the LispM conversation.  The right side of a LispM frame is
+  ;; reserved for the files panel (`my/lispm-files-*') and the stage, which
+  ;; show what the agent is reading or editing.
 
   ;;; Trusted working directories outside an agent's root
   ;; LispM asks for approval on every write outside an agent's root directory
