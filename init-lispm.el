@@ -869,10 +869,10 @@ answer by position); the trust option goes last."
   ;; LispM's `/model NAME' (`lispm-chat-model') looks NAME up in
   ;; `lispm-model-choices' only when the agent has no backend of its own
   ;; (`lispm-backend-name' nil).  With a default backend configured
-  ;; (`bailian-deepseek'), `/model kimi/kimi-k3' keeps that backend and sends
-  ;; the Kimi model name to the DeepSeek gateway.  Pick the backend whose
-  ;; choices offer NAME, so switching between DeepSeek, Moma DeepSeek and
-  ;; Kimi works.
+  ;; (`moma-kimi'), `/model deepseek-v4.1-flash-1214' keeps that backend and
+  ;; sends the DeepSeek model name to the Moma gateway.  Pick the backend
+  ;; whose choices offer NAME, so switching between DeepSeek, Moma DeepSeek
+  ;; and Kimi works.
   (defun my/lispm--chat-model-around (orig agent argument)
     "Call ORIG `lispm-chat-model' for AGENT and ARGUMENT.
 When ARGUMENT names a model another backend offers, use that backend so
