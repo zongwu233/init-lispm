@@ -340,6 +340,69 @@ threshold as it was."
 
   (my/lispm--apply-compact-threshold)
 
+  ;;; Keep the final assistant reply in a handover
+  ;; `lispm--kept-turns' bounds the kept tail at the start of the last
+  ;; input before the input area: the memory-saving `* Event: compaction',
+  ;; or the last `* User'.  A reply written after that input -- the rest of
+  ;; the turn the event interrupted, or the reply the user just got -- sits
+  ;; past that bound and is dropped from the continuation even when it fits
+  ;; the byte budget: the new session shows the question but not the answer.
+  ;; Append the session's final assistant section when it is not already in
+  ;; the kept text and fits within the same budget.
+  (defcustom my/lispm-keep-final-reply t
+    "Non-nil to keep the final assistant reply in a compaction handover.
+When `lispm--kept-turns' drops the session's final assistant section (it
+lies past the bound the kept tail is taken from), append it to the
+continuation, provided it fits within the same byte budget."
+    :type 'boolean
+    :group 'lispm)
+
+  (defun my/lispm--kept-turns-keep-final-reply (orig agent)
+    "Append AGENT's final assistant reply when `lispm--kept-turns' drops it.
+Call ORIG with AGENT; if the session's final assistant section is not in
+the result's text and fits the byte budget, return the text with it
+appended."
+    (let* ((result (funcall orig agent))
+           (text (car result)))
+      (if (not (and my/lispm-keep-final-reply
+                    (consp result)
+                    (stringp text)))
+          result
+        (let* ((limit (* 3 (/ (or lispm-compact-threshold
+                                  lispm-session-default-compact-threshold)
+                              4)))
+               (room (- limit (string-bytes text)))
+               (buffer (lispm-agent-buffer agent))
+               (tail (when (and (> room 0) (buffer-live-p buffer))
+                       (with-current-buffer buffer
+                         (save-excursion
+                           (save-restriction
+                             (widen)
+                             (goto-char (point-max))
+                             (when (re-search-backward
+                                    (lispm-transcript-heading-regexp 'assistant) nil t)
+                               (let* ((start (point))
+                                      ;; The reply runs to the next top-level
+                                      ;; heading (the empty \"* User\" input
+                                      ;; area), or to the end of the buffer.
+                                      (end (save-excursion
+                                             (forward-line 1)
+                                             (if (re-search-forward "^\\* " nil t)
+                                                 (match-beginning 0)
+                                               (point-max))))
+                                      (body (buffer-substring-no-properties start end)))
+                                 (and body
+                                      (<= (string-bytes body) room)
+                                      (not (string-blank-p body))
+                                      (not (string-search body text))
+                                      body)))))))))
+          (if tail
+              (cons (concat text tail "\n") (cdr result))
+            result)))))
+
+  (with-eval-after-load 'lispm-runtime
+    (advice-add 'lispm--kept-turns :around #'my/lispm--kept-turns-keep-final-reply))
+
   ;;; Coalesce per-step session saves
   ;; LispM saves the entire session file on every model step and tool
   ;; result: `lispm-turns-request' and `lispm--dispatch' on the plain
@@ -1441,6 +1504,7 @@ opens one, `q' closes the panel."
   (add-hook 'lispm-tool-call-functions #'my/lispm-files--on-tool-call)
   (add-hook 'lispm-state-change-functions #'my/lispm-files--on-state-change)
   (add-hook 'lispm-session-end-functions #'my/lispm-files--on-session-end)
+  )
 
 (provide 'init-lispm)
 ;;; init-lispm.el ends here
