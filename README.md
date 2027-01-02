@@ -42,7 +42,7 @@
 - **LispM Browser**：图形界面且有 xwidgets 时加载 `lispm-browser`；WSLg 下自动设 WebKitGTK 的环境变量，避免白屏。
 - **会话/对话/Office 视图切换键**：`C-c C-t`（transcript）、`C-c C-o` / `C-c O`（office↔conversation）。
 - **欢迎框边框对齐**：把默认字体画不出单格宽的符号（`✢✳✶✻✽✓✗✦`）映射到 `my/lispm-symbol-font`（默认 `DejaVu Sans Mono`）。
-- **`/model` 按模型名切换后端**：上游 `lispm-chat-model` 只在 agent 未指定后端时才从 `lispm-model-choices` 推断后端；本机默认后端是 `bailian-deepseek`，直接 `/model kimi/kimi-k3` 会把 Kimi 模型名发到 DeepSeek 网关。`my/lispm--chat-model-around` 会先在 `lispm-model-choices` 里按模型名找到所属后端再切换：`/model kimi/kimi-k3` 走 `moma-kimi`（Moma 网关），`/model deepseek-v4.1-flash-1214` 回到默认的 `bailian-deepseek`。
+- **`/model` 按模型名切换后端**：上游 `lispm-chat-model` 只在 agent 未指定后端时才从 `lispm-model-choices` 推断后端；本机默认后端是 `bailian-deepseek`，直接 `/model kimi/kimi-k3` 会把 Kimi 模型名发到 DeepSeek 网关。`my/lispm--chat-model-around` 会先在 `lispm-model-choices` 里按模型名找到所属后端再切换：`/model Deepseek-V4-Flash` 走 `moma-deepseek`、`/model kimi/kimi-k3` 走 `moma-kimi`（都在 Moma 网关），`/model deepseek-v4.1-flash-1214` 回到默认的 `bailian-deepseek`。
 - **右侧文件活动面板**：替代 LispM 原来的文件预览 stage 窗格（`kind` 为 `code` 的 `lispm-stage-window` 被拦截返回 nil；shell/eval/web stage 不受影响）。回合中每读写一个文件，就在会话帧右侧的普通 side window（slot 1，非 dedicated）打开/更新 `*lispm-files <agent>*` 缓冲区：列出本回合读/改过的文件（最近的在最上，`● 进行中`、`· 已完成`、`✗ 出错`，显示 `reading`/`editing`/`written` 等状态与相对根目录的路径），`RET` 或鼠标点击打开文件，`g` 刷新。
   - 宽度按帧宽 `my/lispm-files-width-ratio`（默认 0.30）计算，夹在 `my/lispm-files-min-width`（24）与 `my/lispm-files-max-width`（60）之间，并给会话窗口保留至少 `my/lispm-files-main-min-width`（72）列。
   - 用户可以用 `q`、`C-x 0`（在会话窗口或面板窗口按都行；只有面板一个兄弟窗口时 `delete-window` 会改为删面板而不是报错）、`C-x 1`（在面板里按会删面板保留会话）、鼠标点击等任何方式关闭；一旦用户关了，本回合不再自动弹出，直到下一个回合才重新允许。
@@ -63,7 +63,7 @@
 | --- | --- | --- |
 | `my/lispm-root-directory` | `~/.lispm` | LispM 安装目录（只读常量） |
 | `my/lispm-mode-line-tokens` | `t` | 是否在 mode-line 显示上下文读数（`Nk/1.0M`，细节见 tooltip） |
-| `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000；kimi/kimi-k3 → 200000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
+| `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000；Deepseek-V4-Flash → 128000（omp 的 Moma 配置）；kimi/kimi-k3 → 200000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
 | `my/lispm-compact-window-ratio` | `0.6` | 压缩阈值占模型窗口的比例；`nil` 关闭 |
 | `my/lispm-compact-max-tokens` | `200000` | 压缩阈值的硬上限；`nil` 不封顶 |
 | `my/lispm-compact-idle` | `0.5` | 回合结束空闲时，估算上下文超过阈值的这一比例就压缩交班（LispM 默认 0.75；`nil` 只在回合开始压缩） |

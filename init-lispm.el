@@ -63,6 +63,7 @@
       ("deepseek-v4.1-flash" . 1000000)
       ("deepseek-v4-flash-0731" . 1000000)
       ("deepseek-v4-pro" . 1000000)
+      ("Deepseek-V4-Flash" . 128000)
       ("kimi/kimi-k3" . 200000))
     "Alist of (MODEL . TOKENS): context window of models LispM knows not of.
 Used by `my/lispm--mode-line-tokens' to show how full the context is."
@@ -878,11 +879,13 @@ answer by position); the trust option goes last."
   ;; (`lispm-backend-name' nil).  With a default backend configured
   ;; (`bailian-deepseek'), `/model kimi/kimi-k3' keeps that backend and sends
   ;; the Kimi model name to the DeepSeek gateway.  Pick the backend whose
-  ;; choices offer NAME, so switching between DeepSeek and Kimi works.
+  ;; choices offer NAME, so switching between DeepSeek, Moma DeepSeek and
+  ;; Kimi works.
   (defun my/lispm--chat-model-around (orig agent argument)
     "Call ORIG `lispm-chat-model' for AGENT and ARGUMENT.
 When ARGUMENT names a model another backend offers, use that backend so
-`/model kimi/kimi-k3' reaches the Kimi gateway, not the default one."
+`/model kimi/kimi-k3' or `/model Deepseek-V4-Flash' reaches the Moma
+gateway, not the default one."
     (if (string-empty-p argument)
         (funcall orig agent argument)
       (let* ((choice (and (fboundp 'lispm-model-choices)
