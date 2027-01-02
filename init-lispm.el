@@ -340,73 +340,52 @@ threshold as it was."
 
   (my/lispm--apply-compact-threshold)
 
-  ;;; Keep the final assistant reply in a handover
-  ;; `lispm--kept-turns' bounds the kept tail at the start of the last
-  ;; input before the input area: the memory-saving `* Event: compaction',
-  ;; or the last `* User'.  A reply written after that input -- the rest of
-  ;; the turn the event interrupted, or the reply the user just got -- sits
-  ;; past that bound and is dropped from the continuation even when it fits
-  ;; the byte budget: the new session shows the question but not the answer.
-  ;; Append the session's final assistant section when it is not already in
-  ;; the kept text and fits within the same budget.
-  (defcustom my/lispm-keep-final-reply t
-    "Non-nil to keep the final assistant reply in a compaction handover.
-When `lispm--kept-turns' drops the session's final assistant section (it
-lies past the bound the kept tail is taken from), append it to the
-continuation, provided it fits within the same byte budget."
+  ;;; Previous-session navigation after compaction
+  ;; A handover starts a new session file that names the one it continues
+  ;; in its `previous' keyword.  Point out the previous session instead of
+  ;; repeating its final reply in the continuation.
+  (defcustom my/lispm-previous-session-notice t
+    "Non-nil to show a prominent link to the session a handover continued."
     :type 'boolean
     :group 'lispm)
 
-  (defun my/lispm--kept-turns-keep-final-reply (orig agent)
-    "Append AGENT's final assistant reply when `lispm--kept-turns' drops it.
-Call ORIG with AGENT; if the session's final assistant section is not in
-the result's text and fits the byte budget, return the text with it
-appended.  When ORIG returns nil (no turns fit the budget), still try to
-keep just the final assistant reply."
-    (let ((result (funcall orig agent)))
-      (if (not my/lispm-keep-final-reply)
-          result
-        (let* ((text (if (and (consp result) (stringp (car result)))
-                         (car result)
-                       ""))
-               (limit (* 3 (/ (or lispm-compact-threshold
-                                  lispm-session-default-compact-threshold)
-                              4)))
-               (room (- limit (string-bytes text)))
-               (buffer (lispm-agent-buffer agent))
-               (tail (when (and (> room 0) (buffer-live-p buffer))
-                       (with-current-buffer buffer
-                         (save-excursion
-                           (save-restriction
-                             (widen)
-                             (goto-char (point-max))
-                             (when (re-search-backward
-                                    (lispm-transcript-heading-regexp 'assistant) nil t)
-                               (let* ((start (point))
-                                      ;; The reply runs to the next top-level
-                                      ;; heading (the empty "* User" input
-                                      ;; area), or to the end of the buffer.
-                                      (end (save-excursion
-                                             (forward-line 1)
-                                             (if (re-search-forward "^\\* " nil t)
-                                                 (match-beginning 0)
-                                               (point-max))))
-                                      (body (buffer-substring-no-properties start end)))
-                                 (and body
-                                      (<= (string-bytes body) room)
-                                      (not (string-blank-p body))
-                                      (not (string-search body text))
-                                      body)))))))))
-          (cond
-           ((and tail (consp result))
-            (cons (concat text tail "\n") (cdr result)))
-           (tail
-            ;; ORIG returned nil: keep just the final reply.
-            (cons (concat tail "\n") "the final assistant reply"))
-           (t result))))))
+  (defun my/lispm--previous-session-file ()
+    "The session file the current buffer's session continued, or nil."
+    (when (and (boundp 'lispm-session-mode)
+               (bound-and-true-p lispm-session-mode)
+               buffer-file-name
+               ;; A session buffer whose file has gone leaves no keywords to
+               ;; read; `lispm--file-keywords' would signal `file-error'.
+               (file-readable-p buffer-file-name))
+      (cdr (assoc "previous" (lispm--file-keywords buffer-file-name)))))
 
-  (with-eval-after-load 'lispm-runtime
-    (advice-add 'lispm--kept-turns :around #'my/lispm--kept-turns-keep-final-reply))
+  (defun my/lispm--previous-session-notice ()
+    "Point out the session a handover continued, and bind a key to open it."
+    (when-let* ((previous (and my/lispm-previous-session-notice
+                               (my/lispm--previous-session-file)))
+                (path (and (string-match "\\[\\[file:\\(.+\\)\\]\\]" previous)
+                           (match-string 1 previous))))
+      ;; Bind first so the key is in place when the notice names it.  The key
+      ;; is written out literally: the binding is buffer-local, and
+      ;; `substitute-command-keys' searches only the maps in effect, where a
+      ;; buffer-local key bound here would fall back to "M-x COMMAND".
+      (local-set-key (kbd "C-c p") #'my/lispm-visit-previous-session)
+      (message "Continued from %s (C-c p opens it)"
+               (abbreviate-file-name path))))
+
+  (defun my/lispm-visit-previous-session ()
+    "Open the session the current session was continued from."
+    (interactive)
+    (let* ((previous (my/lispm--previous-session-file))
+           (path (and previous
+                      (string-match "\\[\\[file:\\(.+\\)\\]\\]" previous)
+                      (match-string 1 previous))))
+      (if (and path (file-exists-p path))
+          (pop-to-buffer (find-file-noselect path))
+        (user-error "No previous session recorded"))))
+
+  (with-eval-after-load 'lispm-session
+    (add-hook 'lispm-session-mode-hook #'my/lispm--previous-session-notice))
 
   ;;; Coalesce per-step session saves
   ;; LispM saves the entire session file on every model step and tool
