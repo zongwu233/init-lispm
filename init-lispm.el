@@ -62,7 +62,8 @@
     '(("deepseek-v4.1-flash-1214" . 1000000)
       ("deepseek-v4.1-flash" . 1000000)
       ("deepseek-v4-flash-0731" . 1000000)
-      ("deepseek-v4-pro" . 1000000))
+      ("deepseek-v4-pro" . 1000000)
+      ("kimi/kimi-k3" . 200000))
     "Alist of (MODEL . TOKENS): context window of models LispM knows not of.
 Used by `my/lispm--mode-line-tokens' to show how full the context is."
     :type '(alist :key-type string :value-type integer)
@@ -223,19 +224,24 @@ threshold as it was."
   (my/lispm--apply-compact-threshold)
 
   ;;; Coalesce per-step session saves
-  ;; LispM saves the entire session file on every model step
-  ;; (`lispm-turns-request' and `lispm--dispatch').  A long session is
-  ;; megabytes, so those saves dominate Emacs's writes and block the UI
-  ;; while the file grows.  Defer saves made at those two checkpoints for
-  ;; a short window and merge them; all other saves (turn start/end,
-  ;; approvals, handover, exit, ...) flush immediately.
+  ;; LispM saves the entire session file on every model step and tool
+  ;; result: `lispm-turns-request' and `lispm--dispatch' on the plain
+  ;; runtime path, and `lispm-control-plane--apply-step-response' and
+  ;; `lispm-control-plane--apply-tool-result' when the kernel control
+  ;; plane drives the turn (as `lispm-kernel-sessions-mode' does).  A
+  ;; long session is megabytes, so those saves dominate Emacs's writes
+  ;; and block the UI while the file grows.  Defer saves made at those
+  ;; checkpoints for a short window and merge them; all other saves
+  ;; (turn start/end, approvals, handover, exit, ...) flush immediately.
   (defcustom my/lispm-save-debounce-delay 1.5
     "Seconds to coalesce per-step session saves.
-`lispm-turns-request' and `lispm--dispatch' save the whole session file
+`lispm-turns-request', `lispm--dispatch' and the kernel control plane's
+`lispm-control-plane--apply-step-response' and
+`lispm-control-plane--apply-tool-result' save the whole session file
 for crash recovery.  Deferring those calls by this many seconds merges
 saves made within one step and avoids saving a response while it is
-still streaming.  Turn start/end, approvals, handover and exit still save
-immediately.  nil restores saving at every call."
+still streaming.  Turn start/end, approvals, handover and exit still
+save immediately.  nil restores saving at every call."
     :type '(choice (number :tag "Seconds")
                    (const :tag "Save every time" nil))
     :group 'lispm)
@@ -319,9 +325,15 @@ while it waits are merged into the same save."
               (lispm-save-session agent)))))))
 
   (defun my/lispm-save-session--around (orig agent)
-    "Coalesce per-step session saves; flush all other saves immediately."
+    "Coalesce per-step session saves; flush all other saves immediately.
+Keep saves out of *Messages*: `inhibit-message', which
+`lispm-save-session' binds, hides the echo area only; `save-buffer'
+still logs \"Saving file ...\" and `write-region' logs \"Wrote ...\".
+`save-silently' suppresses the former and `message-log-max' the log."
     (let ((buffer (and (fboundp 'lispm-agent-buffer)
-                       (ignore-errors (lispm-agent-buffer agent)))))
+                       (ignore-errors (lispm-agent-buffer agent))))
+          (save-silently t)
+          (message-log-max nil))
       (cond
        ((or my/lispm--force-save
             (not my/lispm-save-debounce-delay)
@@ -361,6 +373,12 @@ while it waits are merged into the same save."
   (with-eval-after-load 'lispm-approval
     (unless (advice-member-p #'my/lispm--force-save-around 'lispm--approval-event)
       (advice-add 'lispm--approval-event :around #'my/lispm--force-save-around)))
+
+  (with-eval-after-load 'lispm-control-plane
+    (dolist (fn '(lispm-control-plane--apply-step-response
+                  lispm-control-plane--apply-tool-result))
+      (unless (advice-member-p #'my/lispm--defer-save-around fn)
+        (advice-add fn :around #'my/lispm--defer-save-around))))
 
   (add-hook 'kill-emacs-hook #'my/lispm--flush-all-pending-saves)
 
@@ -735,6 +753,38 @@ moves to answer 4."
       (advice-add 'lispm-chat--answers :around #'my/lispm--chat-answers-around))
     (unless (advice-member-p #'my/lispm--chat-answer-around 'lispm-chat-answer)
       (advice-add 'lispm-chat-answer :around #'my/lispm--chat-answer-around)))
+
+  ;;; Let /model NAME switch to the backend that offers NAME
+  ;; LispM's `/model NAME' (`lispm-chat-model') looks NAME up in
+  ;; `lispm-model-choices' only when the agent has no backend of its own
+  ;; (`lispm-backend-name' nil).  With a default backend configured
+  ;; (`bailian-deepseek'), `/model kimi/kimi-k3' keeps that backend and sends
+  ;; the Kimi model name to the DeepSeek gateway.  Pick the backend whose
+  ;; choices offer NAME, so switching between DeepSeek and Kimi works.
+  (defun my/lispm--chat-model-around (orig agent argument)
+    "Call ORIG `lispm-chat-model' for AGENT and ARGUMENT.
+When ARGUMENT names a model another backend offers, use that backend so
+`/model kimi/kimi-k3' reaches the Kimi gateway, not the default one."
+    (if (string-empty-p argument)
+        (funcall orig agent argument)
+      (let* ((choice (and (fboundp 'lispm-model-choices)
+                          (seq-find (lambda (c)
+                                      (equal (plist-get c :model) argument))
+                                    (lispm-model-choices))))
+             (backend (plist-get choice :backend)))
+        (if (and backend (lispm-backend backend))
+            (progn
+              ;; `orig' prefers the agent's own backend when it has one; nil
+              ;; when this is the default backend, so no needless pinning.
+              (setf (lispm-agent-backend agent)
+                    (unless (eq backend lispm-backend) backend))
+              (prog1 (funcall orig agent argument)
+                (run-hook-with-args 'lispm-model-change-functions agent)))
+          (funcall orig agent argument)))))
+
+  (with-eval-after-load 'lispm-chat-commands
+    (unless (advice-member-p #'my/lispm--chat-model-around 'lispm-chat-model)
+      (advice-add 'lispm-chat-model :around #'my/lispm--chat-model-around)))
 
 (provide 'init-lispm)
 ;;; init-lispm.el ends here

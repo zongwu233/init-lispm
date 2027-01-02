@@ -36,10 +36,11 @@
 - **LispM 组件接入**：加入 `~/.lispm/sys/*` 到 `load-path`，加载 `~/.config/emacs/lispm-local.el`，`require` `lispm-agent` / `lispm-kernel-desktop` / `lispm-kernel-exec`，启用会话与执行模式、mode-line。
 - **mode-line token / 上下文读数**：在 LispM 会话 buffer 的 mode-line 显示 `Nk↑ Nk↓ · ctx Nk/1.0M`（输入/输出 token、当前上下文与模型窗口，超过压缩阈值变红）。模型窗口由 `my/lispm-model-context-windows` 提供。
 - **压缩阈值 = 模型窗口的 60%，上限 200k token**：`my/lispm-compact-window-ratio`（默认 0.6）计算窗口比例，再由 `my/lispm-compact-max-tokens`（默认 200000）封顶；1M 窗口 → 200000，未知模型保持原值。
-- **会话保存去抖动**：LispM 在每个模型步骤都会整文件保存会话；`lispm-turns-request` / `lispm--dispatch` 的保存延后 `my/lispm-save-debounce-delay`（默认 1.5 秒）并合并，流式响应期间不保存半截内容；回合开始/结束、审批、handover、退出、关闭 buffer 仍立即保存。
+- **会话保存去抖动**：LispM 在每个模型步骤和工具结果都会整文件保存会话（普通路径 `lispm-turns-request` / `lispm--dispatch`，kernel 控制平面路径 `lispm-control-plane--apply-step-response` / `lispm-control-plane--apply-tool-result`）；这些保存延后 `my/lispm-save-debounce-delay`（默认 1.5 秒）并合并，流式响应期间不保存半截内容；回合开始/结束、审批、handover、退出、关闭 buffer 仍立即保存。保存不再写入 `*Messages*`（`inhibit-message` 只隐藏 echo area，`save-buffer` / `write-region` 仍会记日志，现用 `save-silently` 与 `message-log-max` 静默）。
 - **LispM Browser**：图形界面且有 xwidgets 时加载 `lispm-browser`；WSLg 下自动设 WebKitGTK 的环境变量，避免白屏。
 - **会话/对话/Office 视图切换键**：`C-c C-t`（transcript）、`C-c C-o` / `C-c O`（office↔conversation）。
 - **欢迎框边框对齐**：把默认字体画不出单格宽的符号（`✢✳✶✻✽✓✗✦`）映射到 `my/lispm-symbol-font`（默认 `DejaVu Sans Mono`）。
+- **`/model` 按模型名切换后端**：上游 `lispm-chat-model` 只在 agent 未指定后端时才从 `lispm-model-choices` 推断后端；本机默认后端是 `bailian-deepseek`，直接 `/model kimi/kimi-k3` 会把 Kimi 模型名发到 DeepSeek 网关。`my/lispm--chat-model-around` 会先在 `lispm-model-choices` 里按模型名找到所属后端再切换：`/model kimi/kimi-k3` 走 `moma-kimi`（Moma 网关），`/model deepseek-v4.1-flash-1214` 回到默认的 `bailian-deepseek`。
 - **stage 分屏限宽**：`my/lispm-stage-width-ratio`（默认 0.4），stage 永远开在右侧、最多占窗口宽度的该比例，会话窗口保留其余宽度。
 - **popper 弹窗右侧限宽**：当某帧正在显示 LispM 会话时，popper 弹窗改为右侧 side window（宽度比例/上下限可配）；其它帧保持原底部行为。
 - **工作目录免审批（记住）**：写入 agent 根目录之外的新目录时，审批框会多出第 3 个选项
@@ -55,10 +56,10 @@
 | --- | --- | --- |
 | `my/lispm-root-directory` | `~/.lispm` | LispM 安装目录（只读常量） |
 | `my/lispm-mode-line-tokens` | `t` | 是否在 mode-line 显示 token/上下文读数 |
-| `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
+| `my/lispm-model-context-windows` | deepseek-v4 系列 → 1000000；kimi/kimi-k3 → 200000 | 模型上下文窗口 alist（`(模型名 . token 数)`） |
 | `my/lispm-compact-window-ratio` | `0.6` | 压缩阈值占模型窗口的比例；`nil` 关闭 |
 | `my/lispm-compact-max-tokens` | `200000` | 压缩阈值的硬上限；`nil` 不封顶 |
-| `my/lispm-save-debounce-delay` | `1.5` | 合并每步会话保存的延迟秒数；`nil` 每次保存 |
+| `my/lispm-save-debounce-delay` | `1.5` | 合并每步会话保存（含控制平面）的延迟秒数；`nil` 每次保存 |
 | `my/lispm-symbol-font` | `"DejaVu Sans Mono"` | 修正单格宽符号使用的字体；`nil` 不处理 |
 | `my/lispm-stage-width-ratio` | `0.4` | stage 窗格最大宽度占比；`nil` 用 LispM 默认规划 |
 | `my/lispm-popper-right-width-ratio` | `0.35` | 右侧弹窗最大宽度占比 |
